@@ -1,0 +1,121 @@
+import os
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from engine import GTA, ZERO, Cancelled, convert
+
+TOOL = os.environ.get("ISO2GOD", str(Path(__file__).resolve().with_name("iso2god")))
+
+
+def fixture(path, tid=GTA, install=False, number=1, base=0):
+    # Synthetic directory tree and execution metadata. No executable code.
+    data = bytearray(256 * 2048)
+    magic = b"MICROSOFT*XBOX*MEDIA"
+    struct.pack_into("<20sII", data, 65536, magic, 40, 2048)
+    data[33 * 2048 - 20 : 33 * 2048] = magic
+
+    def entry(sec, name, target, folder=False, index=0, more=False):
+        struct.pack_into(
+            "<HHIIBB",
+            data,
+            sec * 2048 + index * 64,
+            0,
+            16 * (index + 1) if more else 0,
+            target,
+            2048,
+            16 if folder else 32,
+            len(name),
+        )
+        start = sec * 2048 + index * 64 + 14
+        data[start : start + len(name)] = name.encode()
+
+    if install:
+        for i, name in enumerate(["content", ZERO, tid, "00000002"]):
+            entry(40 + i, name, 41 + i, True)
+        for i in range(4):
+            entry(44, "PACK" + str(i), 50 + i, False, i, i < 3)
+            data[(50 + i) * 2048] = i + 1
+    else:
+        entry(40, "default.xex", 50)
+        struct.pack_into(
+            ">4s7I", data, 50 * 2048, b"XEX2", 1, 512, 0, 128, 1, 0x40006, 32
+        )
+        struct.pack_into(
+            ">IIII4BI",
+            data,
+            50 * 2048 + 32,
+            123 + number,
+            1,
+            1,
+            int(tid, 16),
+            0,
+            0,
+            number,
+            2,
+            0,
+        )
+    with path.open("wb") as f:
+        f.seek(base)
+        f.write(data)
+    return path
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name)
+        self.a = fixture(self.out / "Диск 1.iso", install=True, base=0x2080000)
+        self.b = fixture(self.out / "Play.iso")
+
+    def make(self, mode, *items, **kwargs):
+        return (
+            convert(TOOL, mode, items, self.out, lambda s: None, **kwargs)
+            / "Content"
+            / ZERO
+        )
+
+    def test_auto(self):
+        result = self.make("auto", self.b, self.a) / GTA
+        self.assertEqual((result / "00000002" / "PACK3").read_bytes()[0], 4)
+        self.assertTrue(list(result.glob("00007000/*.data/Data0000")))
+
+    def test_single(self):
+        d = fixture(self.b, "12345678")
+        result = self.make("single", d, trim=False)
+        self.assertTrue(list(result.rglob("Data0000")))
+        with self.assertRaisesRegex(ValueError, "уже существует"):
+            self.make("single", d)
+
+    def test_two(self):
+        result = self.make(
+            "both", fixture(self.a, "12345678"), fixture(self.b, "12345678", number=2)
+        )
+        self.assertEqual(len(list(result.rglob("Data0000"))), 2)
+
+    def test_wrong(self):
+        with self.assertRaisesRegex(ValueError, "разный Title"):
+            self.make("both", fixture(self.a, "12345678"), self.b)
+
+    def test_cancel(self):
+        with self.assertRaises(Cancelled):
+            self.make("auto", self.a, self.b, cancelled=lambda: True)
+
+    def test_corrupt(self):
+        self.b.write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "раздел"):
+            self.make("single", self.b)
+
+    def test_duplicate(self):
+        with self.assertRaisesRegex(ValueError, "одинаковых"):
+            self.make("both", self.b, self.b)
+
+    def test_manual(self):
+        self.make("install", self.a, self.b)
+
+    def test_mismatch(self):
+        with self.assertRaisesRegex(ValueError, "не соответствуют"):
+            self.make("auto", self.a, fixture(self.b, "12345678"))
+        self.assertFalse(list(self.out.glob(".discport-*")))
