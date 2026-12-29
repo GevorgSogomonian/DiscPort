@@ -71,11 +71,7 @@ class Tests(unittest.TestCase):
         self.b = fixture(self.out / "Play.iso")
 
     def make(self, mode, *items, **kwargs):
-        return (
-            convert(TOOL, mode, items, self.out, lambda s: None, **kwargs)
-            / "Content"
-            / ZERO
-        )
+        return convert(TOOL, mode, items, self.out, lambda s: None, **kwargs)
 
     def test_auto(self):
         result = self.make("auto", self.b, self.a) / GTA
@@ -119,3 +115,73 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "не соответствуют"):
             self.make("auto", self.a, fixture(self.b, "12345678"))
         self.assertFalse(list(self.out.glob(".discport-*")))
+
+    def test_title(self):
+        result = self.make("auto", self.a, self.b)
+        self.assertEqual(result.name, "GTA V")
+        self.assertEqual(list(result.iterdir()), [result / GTA])
+
+    def source(self):
+        folder = self.out / "Герои III"
+        folder.mkdir()
+        (folder / "default.xex").write_bytes(
+            fixture(self.b, "12345678").read_bytes()[50 * 2048 : 51 * 2048]
+        )
+        return folder
+
+    def test_folder(self):
+        from engine import Disc, read_at
+        from xdvdfs import pack
+
+        folder = self.source()
+        (folder / ".DS_Store").touch()
+        maps = folder / "Maps"
+        maps.mkdir()
+        for i in range(150):
+            (maps / f"map{i}").write_bytes(bytes([i]) * 2051)
+        image = self.out / "x.iso"
+        pack(folder, image, lambda msg: None, lambda: None)
+        disc = Disc(image)
+        self.assertEqual(set(disc.root), {"MAPS", "DEFAULT.XEX"})
+        with image.open("rb") as f:
+            entries = disc.directory(f, disc.root["MAPS"])
+            for i in range(150):
+                start, size, _ = entries[f"MAP{i}"]
+                self.assertEqual(read_at(f, start * 2048, size), bytes([i]) * 2051)
+        dest = self.out / "result"
+        dest.mkdir()
+        result = convert(TOOL, "folder", [folder], dest, lambda msg: None)
+        self.assertEqual(result.name, folder.name)
+        self.assertTrue(list(result.glob("12345678/00007000/*.data/Data0000")))
+        self.assertEqual(list(dest.iterdir()), [result])
+
+    def test_folder_errors(self):
+        folder = self.source()
+        with self.assertRaisesRegex(ValueError, "пределами"):
+            convert(TOOL, "folder", [folder], folder)
+        with self.assertRaisesRegex(ValueError, "уже существует"):
+            self.make("folder", folder)
+        (folder / "default.xex").unlink()
+        with self.assertRaisesRegex(ValueError, "default.xex"):
+            self.make("folder", folder)
+        self.assertFalse(list(self.out.glob(".discport-*")))
+
+    def test_cancel_folder(self):
+        folder = self.source()
+        messages = []
+        with self.assertRaises(Cancelled):
+            convert(
+                TOOL,
+                "folder",
+                [folder],
+                self.out,
+                messages.append,
+                lambda: any("Собираю" in m for m in messages),
+            )
+        self.assertFalse(list(self.out.glob(".discport-*")))
+        self.assertTrue((folder / "default.xex").exists())
+
+    def test_custom(self):
+        result = self.make("single", fixture(self.b, "12345678"), name="../Игра: тест")
+        self.assertEqual(result.parent, self.out)
+        self.assertEqual(result.name, "-Игра- тест")

@@ -32,5 +32,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(list(w.result.rglob("Data0000"))) == 1
     w.one.click()
     assert not w.b.isVisible()
+    w.folder.click()
+    assert w.src.isVisible() and not w.a.isVisible() and not w.start.isEnabled()
+    src = Path(tmp) / "source"
+    src.mkdir()
+    (src / "default.xex").write_bytes(
+        fixture(Path(tmp) / "Test.iso", "12345678").read_bytes()[50 * 2048 : 51 * 2048]
+    )
+    w.src.put(src)
+    w.name.setText("Heroes III")
+    w.start.click()
+    start = time.monotonic()
+    while w.job and time.monotonic() - start < 30:
+        app.processEvents()
+        time.sleep(0.02)
+    assert w.result == Path(tmp) / "Heroes III", w.status.text()
+    assert (w.result / "12345678" / "00007000").is_dir()
     w.close()
     print("UI OK")

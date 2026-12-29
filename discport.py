@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QPushButton,
     QTextBrowser,
@@ -26,15 +27,18 @@ from engine import Cancelled, convert
 TOOL = Path(__file__).resolve().with_name("iso2god")
 GUIDE = """
 <h2>Как подготовить игру</h2>
-<p>Выбирайте локальные ISO Xbox 360. Если файл в iCloud, сначала скачайте его на Mac. Закончите копирование образа до запуска. Все операции выполняются локально.</p>
+<p>Выбирайте локальные ISO Xbox 360 или папку с игрой. Если файл в iCloud, сначала скачайте его на Mac. Закончите копирование образа до запуска. Все операции выполняются локально.</p>
 <h3>Один диск</h3>
 <p>Выберите игровой ISO. DiscPort создаст пакет Games on Demand (GOD) в папке <b>00007000</b>. Опция удаления пустого места обрезает неиспользуемый хвост образа в результате. Исходный ISO остаётся целым.</p>
 <h3>Два диска</h3>
 <p><b>GTA V.</b> Выберите оба ISO в любом порядке и оставьте «Авто». Программа найдёт четыре файла установочного диска в <b>00000002</b> и преобразует игровой диск в GOD. Проверьте, что в папке <b>545408A7</b> появились обе подпапки.</p>
 <p><b>Другие игры.</b> Авто ищет один диск с готовым набором Content/0000000000000000/TitleID/00000002. Если назначение известно, задайте его вручную. Для двух игровых дисков выберите «Оба игровые». Их Title ID должны совпадать, а пакеты должны иметь разные имена. Автоматическую смену дисков на консоли программа не настраивает.</p>
 <p>Диски с особым установщиком, несколькими Title ID, отдельными архивами DLC и схемой FFFFFFFF могут требовать другого способа установки.</p>
+<h3>Папка XEX → GOD</h3>
+<p>Распакуйте архив целиком. Выберите папку, где лежат <b>default.xex</b> и файлы игры. Сохраняйте результат вне исходной папки. Для временного образа и GOD понадобится чуть больше двойного размера игры. Образ удалится автоматически. У самодельных портов запись в папку игры может не работать после упаковки. Сохраните исходники до проверки на консоли.</p>
 <h3>Куда копировать</h3>
-<p>В результате откройте <b>Content → 0000000000000000</b>. Перенесите папку с восьмизначным кодом игры на флешку. В XeXMenu нажмите RB до файлового менеджера, X → Usb0, выделите код игры, Y → Copy. На Hdd1 откройте Content → 0000000000000000 и нажмите Y → Paste. Не заменяйте целиком существующую библиотеку. Вернитесь в «Мои игры».</p>
+<p>Имя папки можно указать вручную. По умолчанию оно берётся из метаданных или имени исходника. Пример результата для GTA V — <b>GTA V → 545408A7 → 00007000 и 00000002</b>.</p>
+<p>Откройте папку с названием игры. Перенесите папку с восьмизначным кодом игры на флешку. В XeXMenu нажмите RB до файлового менеджера, X → Usb0, выделите код игры, Y → Copy. На Hdd1 откройте Content → 0000000000000000 и нажмите Y → Paste. Не заменяйте целиком существующую библиотеку. Вернитесь в «Мои игры».</p>
 <h3>Если что-то пошло не так</h3>
 <p>Выбирайте пустую папку на внутреннем SSD со свободным местом чуть больше суммы размеров ISO. Если результат уже существует, выберите другое место. При ошибке чтения проверьте исходные файлы. Конвертация не исправляет повреждённые диски.</p>
 <p>Используйте образы, которые вы вправе копировать. DiscPort использует iso2god-rs 1.8.1 (MIT) и PySide6 (LGPLv3). Образы и ключи в комплект не входят.</p>
@@ -47,7 +51,7 @@ QLabel#muted { color:#abbcca; font-size:13px; }
 QLabel#mark { color:#80e7bd; font-weight:700; font-size:12px; }
 QLabel#title { font-weight:700; font-size:31px; }
 QLabel#heading { font-weight:600; font-size:15px; }
-QPushButton, QComboBox { border:1px solid #394957; border-radius:9px; background:#24313c; padding:9px 16px; }
+QPushButton, QComboBox, QLineEdit { border:1px solid #394957; border-radius:9px; background:#24313c; padding:9px 16px; }
 QPushButton:hover, QComboBox:hover {background:#334653;}
 QPushButton:checked {background:#204739; color:#90f4c7; border-color:#4bc79b;font-weight:600;}
 QPushButton#primary {background:#87efbf;color:#10271e;font-weight:700;border:0;padding:13px 22px;}
@@ -125,7 +129,7 @@ class PathRow(QFrame):
 
     def pick(self):
         if self.folder:
-            self.put(QFileDialog.getExistingDirectory(self, "Сохранить результат в…"))
+            self.put(QFileDialog.getExistingDirectory(self, "Выберите папку"))
         else:
             self.put(
                 QFileDialog.getOpenFileName(
@@ -163,10 +167,15 @@ class Job(QThread):
     def run(self):
         try:
             self.result = convert(
-                TOOL, *self.args[:3], self.message.emit, self.stop.is_set, self.args[3]
+                TOOL,
+                *self.args[:3],
+                self.message.emit,
+                self.stop.is_set,
+                self.args[3],
+                self.args[4],
             )
         except Cancelled:
-            self.error = "Остановлено. Исходные образы сохранены."
+            self.error = "Остановлено. Исходные файлы сохранены."
         except Exception as e:  # noqa: BLE001
             self.error = str(e)
 
@@ -187,7 +196,7 @@ class Window(QWidget):
         main.setSpacing(14)
         top = QHBoxLayout()
         brand = QVBoxLayout()
-        brand.addWidget(label("XBOX 360    /    ISO → GOD", "mark"))
+        brand.addWidget(label("XBOX 360    /    ISO / XEX → GOD", "mark"))
         brand.addWidget(label("DiscPort", "title"))
         top.addLayout(brand, 1)
         top.addWidget(button("Инструкция", self.guide))
@@ -200,7 +209,8 @@ class Window(QWidget):
         modes = QHBoxLayout()
         self.one = button("Один диск", lambda: self.mode(False))
         self.two = button("Два диска", lambda: self.mode(True))
-        for b in (self.one, self.two):
+        self.folder = button("Папка XEX → GOD", lambda: self.mode(False, True))
+        for b in (self.one, self.two, self.folder):
             b.setCheckable(True)
             modes.addWidget(b)
         form.addLayout(modes)
@@ -218,9 +228,15 @@ class Window(QWidget):
         self.a = PathRow("Игровой диск")
         self.b = PathRow("Диск 2")
         self.out = PathRow("Куда сохранить", True)
-        for row in (self.a, self.b, self.out):
+        self.src = PathRow("Папка с default.xex", True)
+        for row in (self.a, self.b, self.src, self.out):
             form.addWidget(row)
             row.changed.connect(self.update_state)
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Название папки игры · по умолчанию автоматически")
+        self.name.setClearButtonEnabled(True)
+        self.name.textChanged.connect(self.update_state)
+        form.addWidget(self.name)
         self.trim = QCheckBox("Убрать пустое место в конце образа")
         self.trim.setChecked(True)
         self.trim.toggled.connect(self.update_state)
@@ -247,8 +263,12 @@ class Window(QWidget):
         self.mode(False)
         self.out.put(self.settings.value("output", ""))
 
-    def mode(self, two):
-        self.one.setChecked(not two)
+    def mode(self, two, folder=False):
+        self.folder.setChecked(folder)
+        self.a.setVisible(not folder)
+        self.src.setVisible(folder)
+        self.trim.setVisible(not folder)
+        self.one.setChecked(not two and not folder)
         self.two.setChecked(two)
         self.b.setVisible(two)
         self.roles.setVisible(two)
@@ -260,14 +280,21 @@ class Window(QWidget):
         self.open.hide()
         self.clock.clear()
         self.bar.setValue(0)
+        folder = self.folder.isChecked()
+        source = self.src.path if folder else self.a.path
         ready = bool(
-            self.a.path and self.out.path and (self.one.isChecked() or self.b.path)
+            source and self.out.path and (not self.two.isChecked() or self.b.path)
         )
         self.start.setEnabled(ready)
+        title = self.name.text().strip() or "Название игры"
         self.status.setText(
-            "Будет создана новая папка DiscPort-<Title ID>."
+            f"Результат · {title} / Title ID / 00007000"
             if ready
-            else "Выберите образы и папку для результата. Исходные файлы сохранятся."
+            else (
+                "Выберите папку с default.xex и место для результата вне неё."
+                if folder
+                else "Выберите образы и папку для результата. Исходные файлы сохранятся."
+            )
         )
 
     def guide(self):
@@ -286,7 +313,10 @@ class Window(QWidget):
             return
         paths = [self.a.path]
         mode = "single"
-        if self.two.isChecked():
+        if self.folder.isChecked():
+            paths = [self.src.path]
+            mode = "folder"
+        elif self.two.isChecked():
             paths.append(self.b.path)
             mode = ["auto", "install", "reverse", "both"][self.roles.currentIndex()]
         self.settings.setValue("output", str(self.out.path))
@@ -296,7 +326,9 @@ class Window(QWidget):
         self.stop.setEnabled(True)
         self.form.setEnabled(False)
         self.bar.setRange(0, 0)
-        self.job = Job((mode, paths, self.out.path, self.trim.isChecked()))
+        self.job = Job(
+            (mode, paths, self.out.path, self.trim.isChecked(), self.name.text())
+        )
         self.job.message.connect(self.status.setText)
         self.job.finished.connect(self.finish)
         self.t0 = time.monotonic()
@@ -314,7 +346,9 @@ class Window(QWidget):
         self.bar.setRange(0, 100)
         self.bar.setValue(100 if self.result else 0)
         self.status.setText(
-            f"Готово · {self.result.name} / Content" if self.result else self.job.error
+            f"Готово · Откройте «{self.result.name}» и скопируйте папку с Title ID в Hdd1/Content/0000000000000000/"
+            if self.result
+            else self.job.error
         )
         self.job.deleteLater()
         self.job = None

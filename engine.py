@@ -9,6 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from xdvdfs import pack
+
 ZERO = "0" * 16
 GTA = "545408A7"
 SECTOR = 2048
@@ -115,12 +117,45 @@ class Disc:
 
 
 def convert(
-    tool, mode, paths, output, report=print, cancelled=lambda: False, trim=True
+    tool,
+    mode,
+    paths,
+    output,
+    report=print,
+    cancelled=lambda: False,
+    trim=True,
+    name="",
+    *,
+    fallback="",
 ):
     def check():
         if cancelled():
             raise Cancelled()
 
+    check()
+    out = Path(output).resolve(strict=True)
+    if mode == "folder":
+        if len(paths) != 1:
+            raise ValueError("Выберите одну папку игры.")
+        source = Path(paths[0]).resolve(strict=True)
+        if source == out or source in out.parents:
+            raise ValueError(
+                "Выберите папку для результата за пределами исходной игры."
+            )
+        with tempfile.TemporaryDirectory(prefix=".discport-xex-", dir=out) as tmp:
+            image = Path(tmp) / "game.iso"
+            pack(source, image, report, check)
+            return convert(
+                tool,
+                "single",
+                [image],
+                out,
+                report,
+                cancelled,
+                False,
+                name,
+                fallback=source.name,
+            )
     if mode not in ("single", "auto", "install", "reverse", "both"):
         raise ValueError("Неизвестный режим.")
     if len(paths) != (1 if mode == "single" else 2):
@@ -151,7 +186,6 @@ def convert(
         )
     if any("DEFAULT.XEX" not in d.root for d in games):
         raise ValueError("На игровом диске не найден default.xex.")
-    out = Path(output).resolve(strict=True)
     need = sum(d.size for d in discs) * 1.03 + 16 * 1024**2
     if shutil.disk_usage(out).free < need:
         raise ValueError(f"Для работы оставьте {need / 1e9:.1f} ГБ свободного места.")
@@ -185,11 +219,18 @@ def convert(
                 return text
 
         ids = []
+        detected = ""
         for d in games:
             info = run(d, work, True)
             match = re.search(r"Title ID:\s*([0-9A-Fa-f]{8})", info)
             if not match:
                 raise ValueError("Не удалось получить Title ID.")
+            title_match = re.search(r"(?m)^[ \t]*Name:[ \t]*(.+)$", info)
+            if title_match and title_match[1].strip().lower() not in (
+                "unknown",
+                "(unknown)",
+            ):
+                detected = detected or title_match[1].strip()
             ids.append(match[1].upper())
         tid = ids[0]
         if len(set(ids)) != 1:
@@ -198,11 +239,14 @@ def convert(
             raise ValueError(
                 "Для GTA V добавьте установочный диск в режиме двух дисков."
             )
-        final = out / ("DiscPort-" + tid)
+        raw = name.strip() or detected or fallback or games[0].path.stem
+        safe = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", raw).strip(" .")
+        safe = safe.encode()[:220].decode(errors="ignore").rstrip(" .")
+        final = out / (safe or tid)
         if os.path.lexists(final):
             raise ValueError(f"{final.name} уже существует. Выберите другую папку.")
         root = work / "export"
-        title = root / "Content" / ZERO / tid
+        title = root / tid
         god = title / "00007000"
         god.mkdir(parents=True)
         if setup:
