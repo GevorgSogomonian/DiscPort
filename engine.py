@@ -1,5 +1,6 @@
 """Local Xbox 360 disc preparation. Only copy validated content paths."""
 
+import hashlib
 import os
 import re
 import shutil
@@ -14,6 +15,42 @@ from xdvdfs import pack
 ZERO = "0" * 16
 GTA = "545408A7"
 SECTOR = 2048
+
+
+def game_title(value):
+    # The shorter of the two UTF-16BE title fields has 64 code units.
+    value = value.strip()
+    if not value or re.fullmatch("0+", value) or any(ord(c) < 32 for c in value):
+        raise ValueError("Укажите название игры для Xbox.")
+    if len(value.encode("utf-16-be")) > 126:
+        raise ValueError("Сократите название игры до 63 символов.")
+    return value
+
+
+def rename_god(source, name):
+    """Export a new header only, matching iso2god-rs 1.8.1 --game-title."""
+    encoded = game_title(name).encode("utf-16-be")
+    source = Path(source)
+    with source.open("rb") as stream:
+        data = bytearray(stream.read(0xB001))
+    if (
+        len(data) != 0xB000
+        or data[:4] != b"LIVE"
+        or any(data[4:0x104])
+        or data[0x340:0x34C] != bytes.fromhex("0000ad0e0000700000000002")
+        or data[0x32C:0x340] != hashlib.sha1(data[0x344:]).digest()
+    ):
+        raise ValueError(
+            "Выберите целый файл заголовка GOD из DiscPort рядом с папкой .data."
+        )
+    for start, width in ((0x411, 256), (0x1691, 128)):
+        data[start : start + width] = encoded.ljust(width, b"\x00")
+    data[0x32C:0x340] = hashlib.sha1(data[0x344:]).digest()
+    folder = Path(tempfile.mkdtemp(prefix="DiscPort-Title-", dir=source.parent))
+    target = folder / source.name
+    with target.open("xb") as f:
+        f.write(data)
+    return target
 
 
 class Cancelled(Exception):
@@ -192,11 +229,12 @@ def convert(
     with tempfile.TemporaryDirectory(prefix=".discport-", dir=out) as tmp:
         work = Path(tmp)
 
-        def run(d, target, dry):
+        def run(d, target, dry, display=""):
             check()
             args = [
                 str(tool),
                 "--dry-run" if dry else ("--trim=from-end" if trim else "--trim=none"),
+                *([f"--game-title={display}"] if display else []),
                 str(d.path),
                 str(target),
             ]
@@ -228,6 +266,7 @@ def convert(
             title_match = re.search(r"(?m)^[ \t]*Name:[ \t]*(.+)$", info)
             if title_match and title_match[1].strip().lower() not in (
                 "unknown",
+                "00000000",
                 "(unknown)",
             ):
                 detected = detected or title_match[1].strip()
@@ -240,6 +279,15 @@ def convert(
                 "Для GTA V добавьте установочный диск в режиме двух дисков."
             )
         raw = name.strip() or detected or fallback or games[0].path.stem
+        if not name.strip() and re.fullmatch("0+", raw.strip()):
+            raw = "Герои III" if tid == "48334D33" else f"Xbox 360 - {tid}"
+        display = (
+            game_title(name)
+            if name.strip()
+            else game_title(
+                raw.encode("utf-16-be")[:126].decode("utf-16-be", errors="ignore")
+            )
+        )
         safe = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", raw).strip(" .")
         safe = safe.encode()[:220].decode(errors="ignore").rstrip(" .")
         final = out / (safe or tid)
@@ -255,7 +303,7 @@ def convert(
             report(f"Создаю GOD · диск {discs.index(d) + 1} · {tid}")
             dest = work / str(i)
             dest.mkdir()
-            run(d, dest, False)
+            run(d, dest, False, display)
             folders = list(dest.rglob("00007000"))
             if len(folders) != 1 or folders[0].parent.name.upper() != tid:
                 raise ValueError("Не удалось проверить структуру GOD.")

@@ -48,5 +48,20 @@ with tempfile.TemporaryDirectory() as tmp:
         time.sleep(0.02)
     assert w.result == Path(tmp).resolve() / "Heroes III", w.status.text()
     assert (w.result / "12345678" / "00007000").is_dir()
+    from unittest.mock import patch
+
+    header = next(
+        p for p in (w.result / "12345678" / "00007000").iterdir() if p.is_file()
+    )
+    with (
+        patch("discport.QFileDialog.getOpenFileName", return_value=(str(header), "")),
+        patch("discport.QInputDialog.getText", return_value=("Герои III", True)),
+        patch("discport.QDesktopServices.openUrl"),
+        patch("discport.QMessageBox.information") as success,
+    ):
+        w.rename_button.click()
+        success.assert_called_once()
+    copy = next(header.parent.glob("DiscPort-Title-*/" + header.name))
+    assert copy.read_bytes()[0x411:0x423].decode("utf-16-be") == "Герои III"
     w.close()
     print("UI OK")

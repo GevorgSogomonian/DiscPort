@@ -13,8 +13,10 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QTextBrowser,
@@ -22,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from engine import Cancelled, convert
+from engine import Cancelled, convert, rename_god
 
 TOOL = Path(__file__).resolve().with_name("iso2god")
 GUIDE = """
@@ -37,8 +39,10 @@ GUIDE = """
 <h3>Папка XEX → GOD</h3>
 <p>Распакуйте архив целиком. Выберите папку, где лежат <b>default.xex</b> и файлы игры. Сохраняйте результат вне исходной папки. Для временного образа и GOD понадобится чуть больше двойного размера игры. Образ удалится автоматически. У самодельных портов запись в папку игры может не работать после упаковки. Сохраните исходники до проверки на консоли.</p>
 <h3>Куда копировать</h3>
-<p>Имя папки можно указать вручную. По умолчанию оно берётся из метаданных или имени исходника. Пример результата для GTA V — <b>GTA V → 545408A7 → 00007000 и 00000002</b>.</p>
+<p>Название для меню Xbox и папки можно указать вручную (до 63 символов). По умолчанию оно берётся из метаданных или имени исходника. Пример результата для GTA V — <b>GTA V → 545408A7 → 00007000 и 00000002</b>.</p>
 <p>Откройте папку с названием игры. Перенесите папку с восьмизначным кодом игры на флешку. В XeXMenu нажмите RB до файлового менеджера, X → Usb0, выделите код игры, Y → Copy. На Hdd1 откройте Content → 0000000000000000 и нажмите Y → Paste. Не заменяйте целиком существующую библиотеку. Вернитесь в «Мои игры».</p>
+<h3>Переименовать готовый GOD</h3>
+<p>Скопируйте на Mac файл без расширения рядом с одноимённой папкой .data в 00007000. Нажмите «Переименовать GOD…», выберите этот файл и введите название. В новой папке откроется исправленная копия. Сохраните исходный файл и замените на консоли только заголовок с тем же именем. Папку .data оставьте на месте. Для двух игровых дисков повторите для каждого заголовка.</p>
 <h3>Если что-то пошло не так</h3>
 <p>Выбирайте пустую папку на внутреннем SSD со свободным местом чуть больше суммы размеров ISO. Если результат уже существует, выберите другое место. При ошибке чтения проверьте исходные файлы. Конвертация не исправляет повреждённые диски.</p>
 <p>Используйте образы, которые вы вправе копировать. DiscPort использует iso2god-rs 1.8.1 (MIT) и PySide6 (LGPLv3). Образы и ключи в комплект не входят.</p>
@@ -199,6 +203,8 @@ class Window(QWidget):
         brand.addWidget(label("XBOX 360    /    ISO / XEX → GOD", "mark"))
         brand.addWidget(label("DiscPort", "title"))
         top.addLayout(brand, 1)
+        self.rename_button = button("Переименовать GOD…", self.rename_package)
+        top.addWidget(self.rename_button)
         top.addWidget(button("Инструкция", self.guide))
         main.addLayout(top)
         self.form = QWidget()
@@ -233,7 +239,7 @@ class Window(QWidget):
             form.addWidget(row)
             row.changed.connect(self.update_state)
         self.name = QLineEdit()
-        self.name.setPlaceholderText("Название папки игры · по умолчанию автоматически")
+        self.name.setPlaceholderText("Название в Xbox и Finder · автоматически")
         self.name.setClearButtonEnabled(True)
         self.name.textChanged.connect(self.update_state)
         form.addWidget(self.name)
@@ -297,6 +303,32 @@ class Window(QWidget):
             )
         )
 
+    def rename_package(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выберите файл рядом с папкой .data в 00007000"
+        )
+        if not path:
+            return
+        name, ok = QInputDialog.getText(
+            self,
+            "Переименовать GOD",
+            "Название в меню Xbox (до 63 символов)",
+            text=self.name.text(),
+        )
+        if not ok:
+            return
+        try:
+            target = rename_god(path, name)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Не удалось изменить название", str(exc))
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.parent)))
+        QMessageBox.information(
+            self,
+            "Копия готова",
+            f"Замените в 00007000 только файл {target.name}. Сохраните исходный заголовок. Папку .data оставьте на месте.\n\n{target}",
+        )
+
     def guide(self):
         dlg = QDialog(self)
         dlg.setWindowTitle("Инструкция · DiscPort")
@@ -324,6 +356,7 @@ class Window(QWidget):
         self.start.hide()
         self.stop.show()
         self.stop.setEnabled(True)
+        self.rename_button.setEnabled(False)
         self.form.setEnabled(False)
         self.bar.setRange(0, 0)
         self.job = Job(
@@ -355,6 +388,7 @@ class Window(QWidget):
         self.open.setVisible(bool(self.result))
         self.stop.hide()
         self.start.show()
+        self.rename_button.setEnabled(True)
         self.form.setEnabled(True)
 
     def reveal(self):

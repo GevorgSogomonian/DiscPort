@@ -185,3 +185,42 @@ class Tests(unittest.TestCase):
         result = self.make("single", fixture(self.b, "12345678"), name="../Игра: тест")
         self.assertEqual(result.parent, self.out)
         self.assertEqual(result.name, "-Игра- тест")
+
+    def test_heroes_name(self):
+        import subprocess
+
+        from engine import rename_god
+
+        d = fixture(self.b, "48334D33")
+        legacy = self.out / "legacy"
+        legacy.mkdir()
+        subprocess.run(
+            [TOOL, "--trim=none", str(d), str(legacy)], check=True, capture_output=True
+        )
+
+        def header(root):
+            return next(p for p in root.glob("48334D33/00007000/*") if p.is_file())
+
+        old = header(legacy)
+        before = old.read_bytes()
+        new = rename_god(old, "Герои III")
+        fresh = header(self.make("single", d, name="Герои III", trim=False))
+        self.assertEqual(before, old.read_bytes())
+        self.assertEqual(new.name, old.name)
+        self.assertEqual(new.read_bytes(), fresh.read_bytes())
+        for offset in (0x411, 0x1691):
+            self.assertEqual(
+                new.read_bytes()[offset : offset + 18].decode("utf-16-be"), "Герои III"
+            )
+        self.assertEqual(
+            rename_god(new, "A").read_bytes(),
+            header(self.make("single", d, name="A", trim=False)).read_bytes(),
+        )
+
+    def test_bad_header(self):
+        from engine import rename_god
+
+        for value in ("", "0" * 8, "a" * 64, "Name"):
+            with self.assertRaises(ValueError):
+                rename_god(self.b, value)
+        self.assertFalse(list(self.out.glob("DiscPort-Title-*")))
