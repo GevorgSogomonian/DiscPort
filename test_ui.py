@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
     while w.job and time.monotonic() - start < 30:
         app.processEvents()
         time.sleep(0.02)
-    assert w.result == Path(tmp) / "Heroes III", w.status.text()
+    assert w.result == Path(tmp).resolve() / "Heroes III", w.status.text()
     assert (w.result / "12345678" / "00007000").is_dir()
     w.close()
     print("UI OK")

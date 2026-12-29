@@ -66,7 +66,7 @@ class Tests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.out = Path(tmp.name)
+        self.out = Path(tmp.name).resolve()
         self.a = fixture(self.out / "Диск 1.iso", install=True, base=0x2080000)
         self.b = fixture(self.out / "Play.iso")
 
